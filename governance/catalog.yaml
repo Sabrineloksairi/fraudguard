@@ -1,0 +1,99 @@
+# Catalogue de métadonnées métier (complété automatiquement par generate_catalog.py
+# avec le schéma technique, la volumétrie et l'historique Delta de chaque table)
+owners:
+  ingestion: "Membre 1 — Ingestion, Lakehouse & Qualité"
+  analytics: "Membre 2 — Analytics & ML"
+  platform:  "Membre 3 — Orchestration, Visualisation & Gouvernance"
+
+datasets:
+  bronze/transactions:
+    description: Messages Kafka bruts du topic transactions (JSON non modifié)
+    owner: ingestion
+    source: kafka://transactions
+    classification: confidentiel
+    pii: [customer_id, card_id, lat, lon, device_id]
+    retention_days: 90
+  bronze/customers_cdc:
+    description: Événements CDC Debezium de la table bank.customers
+    owner: ingestion
+    source: kafka://cdc.public.customers
+    classification: restreint
+    pii: [first_name, last_name, email, phone, iban, birth_date, home_lat, home_lon]
+    retention_days: 90
+  bronze/merchants_cdc:
+    description: Événements CDC Debezium de la table bank.merchants
+    owner: ingestion
+    source: kafka://cdc.public.merchants
+    classification: interne
+    pii: []
+    retention_days: 90
+  silver/transactions:
+    description: Transactions typées, validées (Great Expectations), dédupliquées, pseudonymisées
+    owner: ingestion
+    lineage: [bronze/transactions]
+    classification: confidentiel
+    pii: [customer_pid (pseudonyme), card_pid (pseudonyme)]
+    retention_days: 395
+  silver/customers:
+    description: Référentiel clients minimisé (SCD1) — sans nom, email, téléphone, IBAN ni date de naissance
+    owner: ingestion
+    lineage: [bronze/customers_cdc]
+    classification: confidentiel
+    pii: [customer_pid (pseudonyme)]
+    retention_days: 395
+  silver/merchants:
+    description: Référentiel marchands
+    owner: ingestion
+    lineage: [bronze/merchants_cdc]
+    classification: interne
+    pii: []
+    retention_days: 1825
+  silver/quarantine_transactions:
+    description: Lignes rejetées par les contrôles qualité, avec motif (_dq_errors)
+    owner: ingestion
+    lineage: [bronze/transactions]
+    classification: confidentiel
+    pii: [customer_id, card_id]
+    retention_days: 30
+  gold/fraud_features:
+    description: Features comportementales par transaction (vélocité, distance, ratio montant...)
+    owner: analytics
+    lineage: [silver/transactions, silver/customers, silver/merchants]
+    classification: confidentiel
+    pii: [customer_pid (pseudonyme)]
+    retention_days: 395
+  gold/cube_fraud:
+    description: Cube OLAP date x canal x catégorie x ville (agrégé, anonyme)
+    owner: analytics
+    lineage: [gold/fraud_features]
+    classification: interne
+    pii: []
+    retention_days: 1825
+  gold/kpi_daily:
+    description: Indicateurs quotidiens (volume, taux de fraude, montant fraudé)
+    owner: analytics
+    lineage: [gold/fraud_features]
+    classification: interne
+    pii: []
+    retention_days: 1825
+  gold/customer_profile:
+    description: Profil de dépense par client (référence du scoring temps réel)
+    owner: analytics
+    lineage: [gold/fraud_features]
+    classification: confidentiel
+    pii: [customer_pid (pseudonyme)]
+    retention_days: 395
+  gold/fraud_scores:
+    description: Probabilités de fraude du modèle champion sur la période de test
+    owner: analytics
+    lineage: [gold/fraud_features, mlflow:fraudguard-detector]
+    classification: confidentiel
+    pii: [customer_pid (pseudonyme)]
+    retention_days: 395
+  gold/fraud_scenarios:
+    description: Statistiques par scénario de fraude
+    owner: analytics
+    lineage: [gold/fraud_features]
+    classification: interne
+    pii: []
+    retention_days: 1825

@@ -1,0 +1,9 @@
+.env
+__pycache__/
+*.pyc
+.venv/
+local_run/
+mlruns/
+spark-warehouse/
+metastore_db/
+derby.log

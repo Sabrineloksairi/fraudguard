@@ -1,0 +1,15 @@
+apiVersion: 1
+datasources:
+  - name: FraudGuard-Serving
+    uid: fg-pg
+    type: grafana-postgresql-datasource
+    url: postgres:5432
+    user: bi_reader
+    isDefault: true
+    secureJsonData:
+      password: ${BI_READER_PASSWORD}
+    jsonData:
+      database: serving
+      sslmode: disable
+      postgresVersion: 1600
+      timescaledb: false

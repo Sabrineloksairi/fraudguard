@@ -1,0 +1,8 @@
+pyspark==3.5.3
+delta-spark==3.2.1
+great_expectations==0.18.21
+mlflow==2.16.2
+psycopg2-binary==2.9.9
+pyyaml
+numpy<2
+setuptools<70

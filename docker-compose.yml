@@ -1,0 +1,227 @@
+# =====================================================================
+#  FraudGuard — Plateforme décisionnelle Big Data (architecture Kappa)
+#  Lancement :  cp .env.example .env && docker compose up -d --build
+# =====================================================================
+x-spark-common: &spark-common
+  build:
+    context: .
+    dockerfile: docker/platform/Dockerfile
+  image: fraudguard/platform:1.0
+  env_file: .env
+  environment: &spark-env
+    LAKEHOUSE_PATH: /data/lakehouse
+    MODEL_PATH: /data/models
+    KAFKA_BOOTSTRAP: kafka:9092
+    MLFLOW_TRACKING_URI: http://mlflow:5000
+    SERVING_JDBC_URL: jdbc:postgresql://postgres:5432/serving
+    SERVING_HOST: postgres
+    PYTHONPATH: /opt/fraudguard
+  volumes:
+    - ./spark:/opt/fraudguard/spark
+    - ./quality:/opt/fraudguard/quality
+    - ./governance:/opt/fraudguard/governance
+    - lakehouse:/data
+    - ivy-cache:/home/airflow/.ivy2
+  depends_on:
+    kafka:
+      condition: service_healthy
+    postgres:
+      condition: service_healthy
+
+x-airflow-env: &airflow-env
+  <<: *spark-env
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres:5432/airflow
+  AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+  AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: "false"
+  AIRFLOW__WEBSERVER__SECRET_KEY: fraudguard-secret
+
+services:
+  # ------------------------------------------------------------- STOCKAGE
+  postgres:
+    image: postgres:16
+    container_name: fg-postgres
+    command: >
+      postgres -c wal_level=logical -c max_replication_slots=5 -c max_wal_senders=5
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports: ["5432:5432"]
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d serving"]
+      interval: 5s
+      retries: 20
+
+  # ------------------------------------------------------------- INGESTION
+  kafka:
+    image: apache/kafka:3.8.0
+    container_name: fg-kafka
+    ports: ["29092:29092"]
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,PLAINTEXT_HOST://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 3
+      # Kappa : la rétention du journal = fenêtre de rejeu possible (30 jours)
+      KAFKA_LOG_RETENTION_HOURS: 720
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]
+      interval: 10s
+      retries: 20
+
+  kafka-connect:
+    image: quay.io/debezium/connect:2.7.3.Final
+    container_name: fg-connect
+    ports: ["8083:8083"]
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: fraudguard-connect
+      CONFIG_STORAGE_TOPIC: connect_configs
+      OFFSET_STORAGE_TOPIC: connect_offsets
+      STATUS_STORAGE_TOPIC: connect_statuses
+      CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR: "1"
+      CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR: "1"
+      CONNECT_STATUS_STORAGE_REPLICATION_FACTOR: "1"
+    depends_on:
+      kafka: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+
+  connect-init:   # enregistre le connecteur Debezium (CDC Postgres -> Kafka)
+    image: curlimages/curl:8.10.1
+    container_name: fg-connect-init
+    volumes: ["./connect:/connect"]
+    entrypoint: ["sh", "/connect/register.sh"]
+    depends_on: [kafka-connect]
+    restart: on-failure
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:v0.7.2
+    container_name: fg-kafka-ui
+    ports: ["8085:8080"]
+    environment:
+      KAFKA_CLUSTERS_0_NAME: fraudguard
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_NAME: debezium
+      KAFKA_CLUSTERS_0_KAFKACONNECT_0_ADDRESS: http://kafka-connect:8083
+    depends_on: [kafka]
+
+  generator:      # simulateur : clients/marchands (Postgres) + flux transactions (Kafka)
+    build: ./generator
+    container_name: fg-generator
+    env_file: .env
+    environment:
+      KAFKA_BOOTSTRAP: kafka:9092
+      PG_HOST: postgres
+    volumes: ["generator-state:/state"]
+    depends_on:
+      kafka: { condition: service_healthy }
+      postgres: { condition: service_healthy }
+      connect-init: { condition: service_completed_successfully }
+
+  # ------------------------------------------------------------- TRAITEMENT (Spark Structured Streaming)
+  spark-bronze:   # Kafka -> Bronze Delta, en continu
+    <<: *spark-common
+    container_name: fg-spark-bronze
+    command: python /opt/fraudguard/spark/jobs/bronze_ingest.py
+    restart: unless-stopped
+
+  spark-realtime: # Kafka -> métriques & alertes temps réel (Postgres -> Grafana)
+    <<: *spark-common
+    container_name: fg-spark-realtime
+    command: python /opt/fraudguard/spark/jobs/realtime_monitor.py
+    restart: unless-stopped
+
+  # ------------------------------------------------------------- MLOPS
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v2.16.2
+    container_name: fg-mlflow
+    ports: ["5000:5000"]
+    command: >
+      mlflow server --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --artifacts-destination /mlflow/artifacts --serve-artifacts
+    volumes: ["mlflow-data:/mlflow"]
+
+  airflow-init:
+    <<: *spark-common
+    container_name: fg-airflow-init
+    environment: *airflow-env
+    command: bash -c "airflow db migrate && airflow users create --username admin --password admin --firstname Admin --lastname FG --role Admin --email admin@fraudguard.local || true"
+    restart: "no"
+
+  airflow-webserver:
+    <<: *spark-common
+    container_name: fg-airflow-web
+    environment: *airflow-env
+    command: airflow webserver
+    ports: ["8080:8080"]
+    volumes: &airflow-volumes
+      - ./airflow/dags:/opt/airflow/dags
+      - ./spark:/opt/fraudguard/spark
+      - ./quality:/opt/fraudguard/quality
+      - ./governance:/opt/fraudguard/governance
+      - lakehouse:/data
+      - ivy-cache:/home/airflow/.ivy2
+    depends_on:
+      airflow-init: { condition: service_completed_successfully }
+
+  airflow-scheduler:
+    <<: *spark-common
+    container_name: fg-airflow-scheduler
+    environment: *airflow-env
+    command: airflow scheduler
+    volumes: *airflow-volumes
+    depends_on:
+      airflow-init: { condition: service_completed_successfully }
+
+  # ------------------------------------------------------------- RESTITUTION
+  superset:
+    image: apache/superset:4.0.2
+    container_name: fg-superset
+    ports: ["8088:8088"]
+    environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY}
+      BI_READER_PASSWORD: ${BI_READER_PASSWORD}
+    volumes:
+      - ./superset/init.sh:/app/init.sh
+      - superset-data:/app/superset_home
+    command: ["bash", "/app/init.sh"]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: fg-grafana
+    ports: ["3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      BI_READER_PASSWORD: ${BI_READER_PASSWORD}
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning
+      - ./grafana/dashboards:/var/lib/grafana/dashboards
+    depends_on:
+      postgres: { condition: service_healthy }
+
+volumes:
+  pg-data:
+  kafka-data:
+  lakehouse:
+  ivy-cache:
+  mlflow-data:
+  superset-data:
+  generator-state:
