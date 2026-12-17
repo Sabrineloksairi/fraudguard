@@ -132,11 +132,12 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "currencyMAD",
+          "unit": "suffix: MAD",
           "color": {
             "mode": "fixed",
             "fixedColor": "green"
-          }
+          },
+          "decimals": 0
         },
         "overrides": []
       },
@@ -396,11 +397,12 @@
       ],
       "fieldConfig": {
         "defaults": {
-          "unit": "currencyMAD",
+          "unit": "suffix: MAD",
           "custom": {
             "fillOpacity": 15,
             "lineWidth": 2
-          }
+          },
+          "decimals": 0
         },
         "overrides": []
       }
@@ -509,5 +511,6 @@
   ],
   "tags": [
     "fraudguard"
-  ]
+  ],
+  "version": 2
 }

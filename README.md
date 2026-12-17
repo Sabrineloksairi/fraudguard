@@ -33,7 +33,7 @@ Voir [`docs/architecture.md`](docs/architecture.md) et [`docs/rgpd.md`](docs/rgp
 
 ## Prérequis
 - Docker Desktop avec **au moins 10 Go de RAM** alloués (Settings → Resources), ~15 Go de disque
-- Ports libres : 3000, 5000, 5432, 8080, 8083, 8085, 8088, 29092
+- Ports libres : 3000, 5000, 5433, 8080, 8083, 8085, 8088, 29092
 - Internet au premier lancement (images Docker + jars Spark depuis Maven Central)
 
 ## Démarrage (≈ 10-15 min la première fois)
