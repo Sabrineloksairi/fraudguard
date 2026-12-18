@@ -1,9 +1,9 @@
 # Catalogue de métadonnées métier (complété automatiquement par generate_catalog.py
 # avec le schéma technique, la volumétrie et l'historique Delta de chaque table)
 owners:
-  ingestion: "Membre 1 — Ingestion, Lakehouse & Qualité"
-  analytics: "Membre 2 — Analytics & ML"
-  platform:  "Membre 3 — Orchestration, Visualisation & Gouvernance"
+  ingestion: "Sabrine Loksairi — Ingestion, Lakehouse & Qualité"
+  analytics: "Aya Haffari — Analytics & ML"
+  platform:  "Abderrahmane Elfarouki — Orchestration, Visualisation & Gouvernance"
 
 datasets:
   bronze/transactions:
